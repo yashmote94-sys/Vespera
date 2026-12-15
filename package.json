@@ -1,8 +1,12 @@
 {
-  "name": "react-example",
+  "name": "vespera-hospitality",
   "private": true,
-  "version": "0.0.0",
+  "version": "1.0.0",
+  "description": "Multi-tenant luxury dining & bar QR ordering, kitchen dispatch, cashier settlement, and SaaS subscription platform.",
   "type": "module",
+  "engines": {
+    "node": ">=22.5.0"
+  },
   "scripts": {
     "dev": "tsx server.ts",
     "start": "node server.ts",
