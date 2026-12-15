@@ -90,7 +90,7 @@ Vespera is a full-stack, multi-tenant SaaS platform designed for upscale cocktai
 | `NODE_ENV` | No | `development` | Set to `production` to serve compiled `dist/` bundle |
 | `APP_URL` | Recommended | `http://localhost:3000` | Public base URL used for generated table QR codes |
 | `SECRET_KEY` | **Yes (Prod)** | Ephemeral random key | HMAC signing secret for auth tokens (`>= 16` chars) |
-| `DATABASE_PATH` | No | `./tabletap.db` | File path for SQLite database storage |
+| `DATABASE_PATH` | No | `./vespera.db` | File path for SQLite database storage |
 | `PAYMENT_MODE` | No | `test` | `test` enables demo hints & test checkout; `live` enforces live receiving verification |
 | `DEFAULT_CURRENCY` | No | `INR` | Default billing currency code |
 | `TIMEZONE` | No | `Asia/Kolkata` | Server timezone reference |

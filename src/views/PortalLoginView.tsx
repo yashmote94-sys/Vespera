@@ -74,7 +74,7 @@ const PORTAL_META: Record<
     accounts: [
       {
         label: 'Platform Administrator',
-        email: 'super@tabletap.com',
+        email: 'admin@vespera.app',
         note: 'Full multi-venue oversight',
       },
     ],

@@ -2,7 +2,7 @@ import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import { hashPassword } from './auth.ts';
 
-const dbPath = path.resolve(process.cwd(), process.env.DATABASE_PATH || 'tabletap.db');
+const dbPath = path.resolve(process.cwd(), process.env.DATABASE_PATH || 'vespera.db');
 
 export const db = new DatabaseSync(dbPath);
 
@@ -303,7 +303,7 @@ function seedIfEmpty(): void {
   );
 
   const demoPasswordHash = hashPassword('password123');
-  insertUser.run(null, 'Platform Admin', 'super@tabletap.com', demoPasswordHash, 'super_admin');
+  insertUser.run(null, 'Platform Admin', 'admin@vespera.app', demoPasswordHash, 'super_admin');
   insertUser.run(tenantId, 'Rohan Mehta', 'admin@rusty.com', demoPasswordHash, 'bar_owner');
   insertUser.run(tenantId, 'Priya Nair', 'cashier@rusty.com', demoPasswordHash, 'cashier');
   insertUser.run(tenantId, 'Kabir Sharma', 'waiter@rusty.com', demoPasswordHash, 'waiter');
@@ -609,8 +609,8 @@ export interface PaymentProfileRecord {
 
 function ensurePaymentProfiles(): void {
   const platformRow = db
-    .prepare("SELECT id, display_name, upi_id FROM payment_profiles WHERE scope = 'platform'")
-    .get() as { id: number; display_name: string; upi_id: string } | undefined;
+    .prepare("SELECT id FROM payment_profiles WHERE scope = 'platform'")
+    .get() as { id: number } | undefined;
 
   if (!platformRow) {
     db.prepare(
@@ -618,17 +618,6 @@ function ensurePaymentProfiles(): void {
        (scope, tenant_id, display_name, upi_id, bank_account_holder, bank_name, bank_account_number, bank_ifsc, payment_link_url, accept_cash, instructions)
        VALUES ('platform', NULL, 'Vespera Hospitality Pvt Ltd', 'vespera.billing@okicici', 'Vespera Hospitality Pvt Ltd', 'ICICI Bank', '041205009841', 'ICIC0000412', '', 0, 'Scan the UPI QR or transfer via NEFT/IMPS and enter your 12-digit UTR reference to activate your monthly license.')`
     ).run();
-  } else if (
-    platformRow.display_name === 'TableTap Hospitality Pvt Ltd' &&
-    platformRow.upi_id === 'tabletap.billing@okicici'
-  ) {
-    db.prepare(
-      `UPDATE payment_profiles
-       SET display_name = 'Vespera Hospitality Pvt Ltd',
-           upi_id = 'vespera.billing@okicici',
-           bank_account_holder = 'Vespera Hospitality Pvt Ltd'
-       WHERE id = ?`
-    ).run(platformRow.id);
   }
 
   const tenants = db.prepare('SELECT id, name, slug FROM tenants').all() as Array<{

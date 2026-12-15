@@ -51,7 +51,7 @@ export function QrCodeCard({ table, tenantSlug, onOpenMenu, onDelete }: QrCodeCa
     if (!dataUrl) return;
     const link = document.createElement('a');
     link.href = dataUrl;
-    link.download = `tabletap-${tenantSlug}-table-${table.number}.png`;
+    link.download = `vespera-${tenantSlug}-table-${table.number}.png`;
     link.click();
   };
 
