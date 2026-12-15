@@ -1,0 +1,6 @@
+{
+  "name": "TableTap",
+  "description": "Multi-tenant restaurant and bar QR menu ordering, live kitchen service board, cashier settlement terminal, owner operations console, and platform admin SaaS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,1197 @@
+﻿
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\core\config.py =====
+from pydantic_settings import BaseSettings
+
+class Settings(BaseSettings):
+    DATABASE_URL: str
+    SECRET_KEY: str
+    ALGORITHM: str = "HS256"
+    ACCESS_TOKEN_EXPIRE_MINUTES: int = 720
+    APP_BASE_URL: str
+    RAZORPAY_KEY_ID: str = ""
+    RAZORPAY_KEY_SECRET: str = ""
+    RAZORPAY_WEBHOOK_SECRET: str = ""
+    PAYMENT_MODE: str = "test"
+    DEFAULT_CURRENCY: str = "INR"
+    TIMEZONE: str = "Asia/Kolkata"
+
+    class Config:
+        env_file = ".env"
+        extra = "ignore"
+
+settings = Settings()
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\core\security.py =====
+from datetime import datetime, timedelta
+from typing import Optional
+from jose import JWTError, jwt
+from passlib.context import CryptContext
+from fastapi import Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordBearer
+from app.core.config import settings
+
+pwd_context = CryptContext(schemes=["argon2", "bcrypt"], deprecated="auto")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="api/auth/login")
+
+def verify_password(plain_password, hashed_password):
+    return pwd_context.verify(plain_password, hashed_password)
+
+def get_password_hash(password):
+    return pwd_context.hash(password)
+
+def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
+    to_encode = data.copy()
+    expire = datetime.utcnow() + (expires_delta or timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES))
+    to_encode.update({"exp": expire})
+    return jwt.encode(to_encode, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
+
+def get_current_user_token(token: str = Depends(oauth2_scheme)):
+    credentials_exception = HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Could not validate credentials",
+        headers={"WWW-Authenticate": "Bearer"},
+    )
+    try:
+        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
+        user_id: str = payload.get("sub")
+        tenant_id: str = payload.get("tenant_id")
+        role: str = payload.get("role")
+        if user_id is None:
+            raise credentials_exception
+        return {"user_id": int(user_id), "tenant_id": int(tenant_id) if tenant_id else None, "role": role}
+    except JWTError:
+        raise credentials_exception
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\database\connection.py =====
+from sqlalchemy import create_engine
+from sqlalchemy.orm import sessionmaker, declarative_base
+from app.core.config import settings
+
+# Using check_same_thread=False specifically for SQLite local development
+connect_args = {"check_same_thread": False} if settings.DATABASE_URL.startswith("sqlite") else {}
+
+engine = create_engine(settings.DATABASE_URL, connect_args=connect_args)
+SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
+Base = declarative_base()
+
+def get_db():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\database\models.py =====
+from sqlalchemy import Column, Integer, String, Boolean, ForeignKey, DateTime, Numeric, Enum, Text
+from sqlalchemy.orm import relationship
+from datetime import datetime
+import enum
+from app.database.connection import Base
+
+class RoleEnum(str, enum.Enum):
+    SUPER_ADMIN = "super_admin"
+    BAR_OWNER = "bar_owner"
+    CASHIER = "cashier"
+    WAITER = "waiter"
+
+class OrderStatus(str, enum.Enum):
+    PENDING = "pending"
+    ACCEPTED = "accepted"
+    PREPARING = "preparing"
+    READY = "ready"
+    SERVED = "served"
+    CANCELLED = "cancelled"
+
+class SessionStatus(str, enum.Enum):
+    OPEN = "open"
+    AWAITING_SETTLEMENT = "awaiting_settlement"
+    PAID = "paid"
+    CLOSED = "closed"
+
+class PaymentMethod(str, enum.Enum):
+    CASH = "cash"
+    ONLINE = "online"
+
+class PaymentStatus(str, enum.Enum):
+    PENDING = "pending"
+    SUCCESS = "success"
+    FAILED = "failed"
+    REFUNDED = "refunded"
+
+class Tenant(Base):
+    __tablename__ = "tenants"
+    id = Column(Integer, primary_key=True, index=True)
+    name = Column(String, index=True)
+    slug = Column(String, unique=True, index=True)
+    is_active = Column(Boolean, default=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    users = relationship("User", back_populates="tenant")
+    tables = relationship("Table", back_populates="tenant")
+    categories = relationship("MenuCategory", back_populates="tenant")
+
+class User(Base):
+    __tablename__ = "users"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"), nullable=True)
+    email = Column(String, unique=True, index=True)
+    hashed_password = Column(String)
+    role = Column(Enum(RoleEnum))
+    is_active = Column(Boolean, default=True)
+
+    tenant = relationship("Tenant", back_populates="users")
+
+class Table(Base):
+    __tablename__ = "tables"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"))
+    number = Column(String)
+    qr_token = Column(String, unique=True, index=True)
+
+    tenant = relationship("Tenant", back_populates="tables")
+
+class MenuCategory(Base):
+    __tablename__ = "menu_categories"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"))
+    name = Column(String)
+
+    tenant = relationship("Tenant", back_populates="categories")
+    items = relationship("MenuItem", back_populates="category")
+
+class MenuItem(Base):
+    __tablename__ = "menu_items"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"))
+    category_id = Column(Integer, ForeignKey("menu_categories.id"))
+    name = Column(String)
+    description = Column(Text, nullable=True)
+    price = Column(Numeric(10, 2))
+    is_available = Column(Boolean, default=True)
+
+    category = relationship("MenuCategory", back_populates="items")
+
+class TableSession(Base):
+    __tablename__ = "table_sessions"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"))
+    table_id = Column(Integer, ForeignKey("tables.id"))
+    status = Column(Enum(SessionStatus), default=SessionStatus.OPEN)
+    opened_at = Column(DateTime, default=datetime.utcnow)
+    closed_at = Column(DateTime, nullable=True)
+    total_amount = Column(Numeric(10, 2), default=0.00)
+    
+    orders = relationship("Order", back_populates="session")
+    payments = relationship("Payment", back_populates="session")
+    table = relationship("Table")
+
+class Order(Base):
+    __tablename__ = "orders"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"))
+    session_id = Column(Integer, ForeignKey("table_sessions.id"))
+    status = Column(Enum(OrderStatus), default=OrderStatus.PENDING)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    total = Column(Numeric(10, 2), default=0.00)
+
+    session = relationship("TableSession", back_populates="orders")
+    items = relationship("OrderItem", back_populates="order")
+
+class OrderItem(Base):
+    __tablename__ = "order_items"
+    id = Column(Integer, primary_key=True, index=True)
+    order_id = Column(Integer, ForeignKey("orders.id"))
+    menu_item_id = Column(Integer, ForeignKey("menu_items.id"))
+    item_name_snapshot = Column(String)
+    unit_price_snapshot = Column(Numeric(10, 2))
+    quantity = Column(Integer, default=1)
+    
+    order = relationship("Order", back_populates="items")
+
+class Payment(Base):
+    __tablename__ = "payments"
+    id = Column(Integer, primary_key=True, index=True)
+    tenant_id = Column(Integer, ForeignKey("tenants.id"))
+    session_id = Column(Integer, ForeignKey("table_sessions.id"))
+    amount = Column(Numeric(10, 2))
+    method = Column(Enum(PaymentMethod))
+    status = Column(Enum(PaymentStatus), default=PaymentStatus.PENDING)
+    gateway_order_id = Column(String, nullable=True, unique=True)
+    gateway_payment_id = Column(String, nullable=True, unique=True)
+    created_at = Column(DateTime, default=datetime.utcnow)
+
+    session = relationship("TableSession", back_populates="payments")
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\routers\auth.py =====
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordRequestForm
+from sqlalchemy.orm import Session
+from app.database.connection import get_db
+from app.database.models import User
+from app.core.security import verify_password, create_access_token
+
+router = APIRouter(prefix="/api/auth", tags=["Auth"])
+
+@router.post("/login")
+def login(form_data: OAuth2PasswordRequestForm = Depends(), db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.email == form_data.username).first()
+    if not user or not verify_password(form_data.password, user.hashed_password):
+        raise HTTPException(status_code=400, detail="Incorrect email or password")
+    
+    access_token = create_access_token(
+        data={"sub": str(user.id), "tenant_id": user.tenant_id, "role": user.role.value}
+    )
+    return {"access_token": access_token, "token_type": "bearer", "role": user.role.value}
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\routers\cashier.py =====
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.orm import Session
+from fastapi.templating import Jinja2Templates
+from app.database.connection import get_db
+from app.database.models import TableSession, SessionStatus
+from app.core.security import get_current_user_token
+
+router = APIRouter(tags=["Cashier"])
+templates = Jinja2Templates(directory="app/templates")
+
+@router.get("/staff/cashier")
+def cashier_dashboard_ui(request: Request):
+    return templates.TemplateResponse("staff/cashier_dashboard.html", {"request": request})
+
+@router.get("/api/cashier/sessions")
+def get_cashier_sessions(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user["role"] not in ["cashier", "bar_owner", "super_admin"]:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    
+    sessions = db.query(TableSession).filter(
+        TableSession.tenant_id == current_user["tenant_id"],
+        TableSession.status.in_([SessionStatus.OPEN, SessionStatus.AWAITING_SETTLEMENT])
+    ).all()
+    
+    result = []
+    for s in sessions:
+        result.append({
+            "id": s.id,
+            "table": s.table.number,
+            "status": s.status.value,
+            "total": float(s.total_amount)
+        })
+    return result
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\routers\owner.py =====
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.orm import Session
+from sqlalchemy import func
+from fastapi.templating import Jinja2Templates
+from app.database.connection import get_db
+from app.database.models import TableSession, Order, SessionStatus
+from app.core.security import get_current_user_token
+from datetime import date
+
+router = APIRouter(tags=["Owner"])
+templates = Jinja2Templates(directory="app/templates")
+
+@router.get("/owner/dashboard")
+def owner_dashboard_ui(request: Request):
+    return templates.TemplateResponse("staff/owner_dashboard.html", {"request": request})
+
+@router.get("/api/owner/stats")
+def get_owner_stats(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user["role"] != "bar_owner":
+        raise HTTPException(status_code=403, detail="Owner access required")
+    
+    tenant_id = current_user["tenant_id"]
+    today = date.today()
+    
+    today_sales = db.query(func.sum(TableSession.total_amount)).filter(
+        TableSession.tenant_id == tenant_id,
+        TableSession.status == SessionStatus.PAID,
+        func.date(TableSession.closed_at) == today
+    ).scalar() or 0.0
+
+    active_tables = db.query(TableSession).filter(
+        TableSession.tenant_id == tenant_id,
+        TableSession.status.in_([SessionStatus.OPEN, SessionStatus.AWAITING_SETTLEMENT])
+    ).count()
+
+    total_orders = db.query(Order).filter(
+        Order.tenant_id == tenant_id,
+        func.date(Order.created_at) == today
+    ).count()
+
+    return {
+        "today_sales": float(today_sales),
+        "active_tables": active_tables,
+        "total_orders": total_orders
+    }
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\routers\payments.py =====
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.orm import Session
+from app.database.connection import get_db
+from app.database.models import TableSession, Payment, PaymentMethod, PaymentStatus, SessionStatus
+from app.services.payment_service import create_gateway_order, verify_webhook_signature
+from pydantic import BaseModel
+from datetime import datetime
+
+router = APIRouter(tags=["Payments"])
+
+class PaymentInitiateReq(BaseModel):
+    session_id: int
+
+@router.post("/api/payments/initiate")
+def initiate_payment(req: PaymentInitiateReq, db: Session = Depends(get_db)):
+    session = db.query(TableSession).filter(TableSession.id == req.session_id).first()
+    if not session or session.status in [SessionStatus.PAID, SessionStatus.CLOSED]:
+        raise HTTPException(status_code=400, detail="Invalid session for payment")
+    
+    amount = float(session.total_amount)
+    gw_order = create_gateway_order(amount, f"sess_{session.id}")
+
+    payment = Payment(
+        tenant_id=session.tenant_id,
+        session_id=session.id,
+        amount=amount,
+        method=PaymentMethod.ONLINE,
+        gateway_order_id=gw_order["id"]
+    )
+    session.status = SessionStatus.AWAITING_SETTLEMENT
+    db.add(payment)
+    db.commit()
+
+    return {"gateway_order_id": gw_order["id"], "amount": amount}
+
+@router.post("/api/payments/webhook")
+async def razorpay_webhook(request: Request, db: Session = Depends(get_db)):
+    payload = await request.body()
+    signature = request.headers.get("x-razorpay-signature", "")
+    
+    if not verify_webhook_signature(payload.decode('utf-8'), signature):
+        raise HTTPException(status_code=400, detail="Invalid signature")
+    
+    # Process successful payment event
+    data = await request.json()
+    if data.get('event') == 'payment.captured':
+        gw_order_id = data['payload']['payment']['entity']['order_id']
+        payment = db.query(Payment).filter(Payment.gateway_order_id == gw_order_id).first()
+        if payment:
+            payment.status = PaymentStatus.SUCCESS
+            payment.session.status = SessionStatus.PAID
+            payment.session.closed_at = datetime.utcnow()
+            db.commit()
+    
+    return {"status": "ok"}
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\routers\platform_admin.py =====
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.orm import Session
+from fastapi.templating import Jinja2Templates
+from app.database.connection import get_db
+from app.database.models import Tenant
+from app.core.security import get_current_user_token
+
+router = APIRouter(tags=["Platform Admin"])
+templates = Jinja2Templates(directory="app/templates")
+
+@router.get("/admin/platform")
+def platform_admin_ui(request: Request):
+    return templates.TemplateResponse("staff/platform_admin.html", {"request": request})
+
+@router.get("/api/admin/bars")
+def get_all_bars(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user["role"] != "super_admin":
+        raise HTTPException(status_code=403, detail="Super Admin access required")
+    
+    bars = db.query(Tenant).all()
+    return [{"id": b.id, "name": b.name, "slug": b.slug, "is_active": b.is_active} for b in bars]
+
+@router.put("/api/admin/bars/{tenant_id}/status")
+def toggle_bar_status(tenant_id: int, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user["role"] != "super_admin":
+        raise HTTPException(status_code=403)
+        
+    bar = db.query(Tenant).filter(Tenant.id == tenant_id).first()
+    if not bar:
+        raise HTTPException(status_code=404)
+        
+    bar.is_active = not bar.is_active
+    db.commit()
+    return {"message": "Status updated", "is_active": bar.is_active}
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\routers\public_menu.py =====
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.orm import Session
+from fastapi.templating import Jinja2Templates
+from app.database.connection import get_db
+from app.database.models import Tenant, Table, MenuCategory, MenuItem, TableSession, Order, OrderItem, SessionStatus
+from app.schemas.base import OrderCreate
+
+router = APIRouter(tags=["Public Menu"])
+templates = Jinja2Templates(directory="app/templates")
+
+@router.get("/menu/{tenant_slug}/{qr_token}")
+def view_menu(request: Request, tenant_slug: str, qr_token: str, db: Session = Depends(get_db)):
+    tenant = db.query(Tenant).filter(Tenant.slug == tenant_slug).first()
+    table = db.query(Table).filter(Table.qr_token == qr_token).first()
+    
+    if not tenant or not table or table.tenant_id != tenant.id:
+        raise HTTPException(status_code=404, detail="Table or Bar not found")
+
+    categories = db.query(MenuCategory).filter(MenuCategory.tenant_id == tenant.id).all()
+    items = db.query(MenuItem).filter(MenuItem.tenant_id == tenant.id, MenuItem.is_available == True).all()
+
+    return templates.TemplateResponse("public/menu.html", {
+        "request": request, "tenant": tenant, "table": table, "categories": categories, "items": items
+    })
+
+@router.post("/api/menu/{qr_token}/order")
+def place_order(qr_token: str, order_data: OrderCreate, db: Session = Depends(get_db)):
+    table = db.query(Table).filter(Table.qr_token == qr_token).first()
+    if not table:
+        raise HTTPException(status_code=404, detail="Invalid table")
+
+    # Find or create active session
+    active_session = db.query(TableSession).filter(
+        TableSession.table_id == table.id, 
+        TableSession.status == SessionStatus.OPEN
+    ).first()
+
+    if not active_session:
+        active_session = TableSession(tenant_id=table.tenant_id, table_id=table.id)
+        db.add(active_session)
+        db.commit()
+        db.refresh(active_session)
+
+    # Process Order
+    new_order = Order(tenant_id=table.tenant_id, session_id=active_session.id)
+    db.add(new_order)
+    db.commit()
+    db.refresh(new_order)
+
+    order_total = 0
+    for cart_item in order_data.items:
+        menu_item = db.query(MenuItem).filter(MenuItem.id == cart_item.menu_item_id).first()
+        if not menu_item or not menu_item.is_available:
+            continue
+        
+        item_total = menu_item.price * cart_item.quantity
+        order_total += float(item_total)
+        
+        db.add(OrderItem(
+            order_id=new_order.id,
+            menu_item_id=menu_item.id,
+            item_name_snapshot=menu_item.name,
+            unit_price_snapshot=menu_item.price,
+            quantity=cart_item.quantity
+        ))
+    
+    new_order.total = order_total
+    active_session.total_amount = float(active_session.total_amount) + order_total
+    db.commit()
+
+    return {"message": "Order placed successfully", "order_id": new_order.id, "session_id": active_session.id}
+
+@router.get("/bill/{tenant_slug}/{qr_token}")
+def view_bill(request: Request, tenant_slug: str, qr_token: str, db: Session = Depends(get_db)):
+    table = db.query(Table).filter(Table.qr_token == qr_token).first()
+    if not table:
+        raise HTTPException(status_code=404)
+    
+    active_session = db.query(TableSession).filter(
+        TableSession.table_id == table.id,
+        TableSession.status.in_([SessionStatus.OPEN, SessionStatus.AWAITING_SETTLEMENT])
+    ).first()
+
+    orders = db.query(Order).filter(Order.session_id == active_session.id).all() if active_session else []
+    
+    return templates.TemplateResponse("public/bill.html", {
+        "request": request, "table": table, "session": active_session, "orders": orders
+    })
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\routers\staff.py =====
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy.orm import Session
+from fastapi.templating import Jinja2Templates
+from app.database.connection import get_db
+from app.database.models import Order, TableSession, SessionStatus, OrderStatus
+from app.core.security import get_current_user_token
+from app.schemas.base import OrderStatusUpdate
+from datetime import datetime
+
+router = APIRouter(tags=["Staff"])
+templates = Jinja2Templates(directory="app/templates")
+
+@router.get("/staff/waiter")
+def waiter_dashboard_ui(request: Request):
+    return templates.TemplateResponse("staff/waiter_dashboard.html", {"request": request})
+
+@router.get("/api/staff/orders")
+def get_tenant_orders(db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    tenant_id = current_user["tenant_id"]
+    orders = db.query(Order).filter(
+        Order.tenant_id == tenant_id,
+        Order.status.in_([OrderStatus.PENDING, OrderStatus.PREPARING, OrderStatus.READY])
+    ).all()
+    
+    result = []
+    for o in orders:
+        result.append({
+            "id": o.id,
+            "table": o.session.table.number,
+            "status": o.status.value,
+            "items": [{"name": i.item_name_snapshot, "qty": i.quantity} for i in o.items],
+            "total": float(o.total)
+        })
+    return result
+
+@router.put("/api/staff/orders/{order_id}/status")
+def update_order_status(order_id: int, status_update: OrderStatusUpdate, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    order = db.query(Order).filter(Order.id == order_id, Order.tenant_id == current_user["tenant_id"]).first()
+    if not order:
+        raise HTTPException(status_code=404)
+    order.status = status_update.status
+    db.commit()
+    return {"message": "Status updated"}
+
+@router.post("/api/staff/sessions/{session_id}/cash-settle")
+def confirm_cash_payment(session_id: int, db: Session = Depends(get_db), current_user: dict = Depends(get_current_user_token)):
+    if current_user["role"] not in ["cashier", "bar_owner", "waiter"]: # Waiter included for demo ease
+        raise HTTPException(status_code=403, detail="Not authorized to confirm cash")
+    
+    session = db.query(TableSession).filter(TableSession.id == session_id, TableSession.tenant_id == current_user["tenant_id"]).first()
+    session.status = SessionStatus.PAID
+    session.closed_at = datetime.utcnow()
+    db.commit()
+    return {"message": "Session settled and closed"}
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\schemas\base.py =====
+from pydantic import BaseModel
+from typing import List, Optional
+
+class CartItem(BaseModel):
+    menu_item_id: int
+    quantity: int
+
+class OrderCreate(BaseModel):
+    items: List[CartItem]
+
+class OrderStatusUpdate(BaseModel):
+    status: str
+
+class PaymentCreate(BaseModel):
+    method: str
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\services\payment_service.py =====
+import razorpay
+from app.core.config import settings
+import hmac
+import hashlib
+
+def get_razorpay_client():
+    if not settings.RAZORPAY_KEY_ID or not settings.RAZORPAY_KEY_SECRET:
+        return None
+    return razorpay.Client(auth=(settings.RAZORPAY_KEY_ID, settings.RAZORPAY_KEY_SECRET))
+
+def create_gateway_order(amount_in_rupees: float, receipt_id: str):
+    client = get_razorpay_client()
+    # If in test mode without real keys, mock the response
+    if not client or settings.PAYMENT_MODE == "test":
+        return {"id": f"mock_order_{receipt_id}", "amount": int(amount_in_rupees * 100)}
+    
+    data = {
+        "amount": int(amount_in_rupees * 100),
+        "currency": settings.DEFAULT_CURRENCY,
+        "receipt": receipt_id,
+        "payment_capture": 1
+    }
+    return client.order.create(data=data)
+
+def verify_webhook_signature(payload: str, signature: str):
+    secret = settings.RAZORPAY_WEBHOOK_SECRET
+    if not secret:
+        return True # Mock verification for local testing if no secret is provided
+        
+    expected_sig = hmac.new(
+        secret.encode('utf-8'), 
+        payload.encode('utf-8'), 
+        hashlib.sha256
+    ).hexdigest()
+    return hmac.compare_digest(expected_sig, signature)
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\templates\public\bill.html =====
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Running Bill</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <script src="https://checkout.razorpay.com/v1/checkout.js"></script>
+</head>
+<body class="bg-light">
+    <div class="container py-4" style="max-width: 600px;">
+        <h3 class="mb-4 text-center">Running Bill</h3>
+        <p class="text-center text-muted">Table {{ table.number }}</p>
+        
+        {% if session and orders %}
+            <div class="card shadow-sm border-0 mb-4">
+                <ul class="list-group list-group-flush">
+                {% for order in orders %}
+                    <li class="list-group-item bg-light text-muted small fw-bold">Order #{{ order.id }} - {{ order.status.value | upper }}</li>
+                    {% for item in order.items %}
+                    <li class="list-group-item d-flex justify-content-between">
+                        <span>{{ item.quantity }}x {{ item.item_name_snapshot }}</span>
+                        <span>â‚¹{{ item.unit_price_snapshot * item.quantity }}</span>
+                    </li>
+                    {% endfor %}
+                {% endfor %}
+                </ul>
+                <div class="card-footer bg-dark text-light d-flex justify-content-between fw-bold py-3">
+                    <span>Grand Total</span>
+                    <span>â‚¹{{ session.total_amount }}</span>
+                </div>
+            </div>
+
+            {% if session.status.value == 'open' %}
+                <!-- Wrapped Jinja variable in single quotes to resolve VS Code syntax warnings -->
+                <button class="btn btn-success w-100 py-2 mb-2 fw-bold" onclick="payOnline('{{ session.id }}')">Pay Online via Razorpay</button>
+            {% elif session.status.value == 'awaiting_settlement' %}
+                <div class="alert alert-warning text-center fw-bold">Payment is processing...</div>
+            {% else %}
+                <div class="alert alert-success text-center fw-bold">Bill Settled. Thank you!</div>
+            {% endif %}
+        {% else %}
+            <div class="alert alert-info text-center">No active orders found for this table.</div>
+        {% endif %}
+        <a href="/menu/{{ table.tenant.slug }}/{{ table.qr_token }}" class="btn btn-outline-dark w-100 mt-2">Back to Menu</a>
+    </div>
+
+    <script>
+        async function payOnline(sessionId) {
+            const res = await fetch('/api/payments/initiate', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({session_id: parseInt(sessionId)})
+            });
+            const data = await res.json();
+            
+            if(data.gateway_order_id) {
+                var options = {
+                    "key": "rzp_test_mockkey", 
+                    "amount": data.amount * 100,
+                    "currency": "INR",
+                    "name": "TableTap",
+                    "description": "Table Settlement",
+                    "order_id": data.gateway_order_id,
+                    "handler": function (response){
+                        alert("Mock Payment successful! In production, this verifies via webhook.");
+                        window.location.reload();
+                    },
+                    "theme": { "color": "#212529" }
+                };
+                var rzp1 = new Razorpay(options);
+                rzp1.open();
+            } else {
+                alert("Failed to initiate payment.");
+            }
+        }
+    </script>
+</body>
+</html>
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\templates\public\login.html =====
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <title>TableTap Staff Login</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-dark text-light d-flex align-items-center" style="height: 100vh;">
+    <div class="container" style="max-width: 400px;">
+        <h2 class="text-center mb-4 text-warning">TableTap Staff</h2>
+        <form id="loginForm" class="bg-secondary p-4 rounded shadow">
+            <div class="mb-3">
+                <label>Email</label>
+                <input type="email" id="email" class="form-control" value="waiter@rusty.com" required>
+            </div>
+            <div class="mb-3">
+                <label>Password</label>
+                <input type="password" id="password" class="form-control" value="password123" required>
+            </div>
+            <button type="submit" class="btn btn-warning w-100 fw-bold">Login</button>
+        </form>
+    </div>
+    <script>
+        document.getElementById('loginForm').onsubmit = async (e) => {
+            e.preventDefault();
+            const formData = new URLSearchParams();
+            formData.append('username', document.getElementById('email').value);
+            formData.append('password', document.getElementById('password').value);
+
+            const res = await fetch('/api/auth/login', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/x-www-form-urlencoded'},
+                body: formData
+            });
+            if(res.ok) {
+                const data = await res.json();
+                localStorage.setItem('access_token', data.access_token);
+                window.location.href = '/staff/waiter';
+            } else {
+                alert("Login failed! Check credentials.");
+            }
+        };
+    </script>
+</body>
+</html>
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\templates\public\menu.html =====
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{ tenant.name }} - Menu</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light pb-5">
+    <div class="container py-4">
+        <h2 class="text-center mb-1">{{ tenant.name }}</h2>
+        <p class="text-center text-muted mb-4">Table {{ table.number }}</p>
+
+        {% for category in categories %}
+        <h4 class="mt-4">{{ category.name }}</h4>
+        <div class="row g-3">
+            {% for item in items if item.category_id == category.id %}
+            <div class="col-12 col-md-6">
+                <div class="card h-100 shadow-sm border-0">
+                    <div class="card-body d-flex justify-content-between align-items-center">
+                        <div>
+                            <h6 class="card-title mb-1">{{ item.name }}</h6>
+                            <p class="text-muted small mb-0">{{ item.description }}</p>
+                            <span class="fw-bold">â‚¹{{ item.price }}</span>
+                        </div>
+                        <!-- Wrapped Jinja variables in single quotes to resolve VS Code syntax warnings -->
+                        <button class="btn btn-outline-dark btn-sm" onclick="addToCart('{{ item.id }}', '{{ item.name }}', '{{ item.price }}')">Add</button>
+                    </div>
+                </div>
+            </div>
+            {% endfor %}
+        </div>
+        {% endfor %}
+
+        <!-- Fixed Bottom Cart -->
+        <div class="fixed-bottom bg-white border-top p-3 shadow-lg d-none" id="cart-bar">
+            <div class="container d-flex justify-content-between align-items-center">
+                <div>
+                    <span class="fw-bold d-block" id="cart-total">Total: â‚¹0</span>
+                    <a href="/bill/{{ tenant.slug }}/{{ table.qr_token }}" class="small text-decoration-none">View Running Bill</a>
+                </div>
+                <button class="btn btn-dark px-4" onclick="placeOrder()">Place Order</button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        let cart = {};
+        
+        function addToCart(id, name, price) {
+            // Parse the string values back to numbers for clean calculations
+            id = parseInt(id);
+            price = parseFloat(price);
+            
+            if(cart[id]) { cart[id].qty++; }
+            else { cart[id] = {id, name, price, qty: 1}; }
+            updateCartUI();
+        }
+
+        function updateCartUI() {
+            const cartBar = document.getElementById('cart-bar');
+            let total = 0;
+            let items = 0;
+            for(let id in cart) {
+                total += cart[id].price * cart[id].qty;
+                items += cart[id].qty;
+            }
+            if(items > 0) {
+                cartBar.classList.remove('d-none');
+                document.getElementById('cart-total').innerText = `Total: â‚¹${total}`;
+            } else {
+                cartBar.classList.add('d-none');
+            }
+        }
+
+        async function placeOrder() {
+            const payload = { items: Object.values(cart).map(i => ({menu_item_id: i.id, quantity: i.qty})) };
+            const res = await fetch('/api/menu/{{ table.qr_token }}/order', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify(payload)
+            });
+            if(res.ok) {
+                cart = {};
+                updateCartUI();
+                window.location.href = "/bill/{{ tenant.slug }}/{{ table.qr_token }}";
+            } else {
+                alert("Error placing order.");
+            }
+        }
+    </script>
+</body>
+</html>
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\templates\staff\cashier_dashboard.html =====
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Cashier Dashboard</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-dark text-light">
+    <div class="container py-4">
+        <div class="d-flex justify-content-between align-items-center mb-4 border-bottom border-secondary pb-3">
+            <h2 class="text-success mb-0">Cashier Terminal</h2>
+            <button class="btn btn-outline-light btn-sm" onclick="logout()">Logout</button>
+        </div>
+
+        <div class="row" id="sessions-container">
+            <!-- Active sessions injected here via JS -->
+        </div>
+    </div>
+
+    <script>
+        const token = localStorage.getItem('access_token');
+        if(!token) window.location.href = '/';
+
+        async function fetchSessions() {
+            const res = await fetch('/api/cashier/sessions', {
+                headers: {'Authorization': `Bearer ${token}`}
+            });
+            if(res.ok) {
+                const sessions = await res.json();
+                renderSessions(sessions);
+            } else if(res.status === 401 || res.status === 403) {
+                alert("Unauthorized. Logging out.");
+                logout();
+            }
+        }
+
+        function renderSessions(sessions) {
+            const container = document.getElementById('sessions-container');
+            if(sessions.length === 0) {
+                container.innerHTML = `<div class="col-12 text-center text-muted mt-5">No open tables.</div>`;
+                return;
+            }
+            container.innerHTML = sessions.map(s => `
+                <div class="col-12 col-md-6 col-lg-4 mb-3">
+                    <div class="card bg-secondary text-light shadow border-0">
+                        <div class="card-body">
+                            <div class="d-flex justify-content-between mb-3">
+                                <h5>Table ${s.table}</h5>
+                                <span class="badge bg-${s.status === 'awaiting_settlement' ? 'warning text-dark' : 'primary'}">${s.status.toUpperCase()}</span>
+                            </div>
+                            <h3 class="mb-4">â‚¹${s.total}</h3>
+                            <button class="btn btn-success w-100 fw-bold" onclick="settleCash(${s.id})">Confirm Cash Received</button>
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        async function settleCash(sessionId) {
+            if(!confirm("Confirm cash has been received for this bill?")) return;
+            
+            await fetch(`/api/staff/sessions/${sessionId}/cash-settle`, {
+                method: 'POST',
+                headers: {'Authorization': `Bearer ${token}`}
+            });
+            fetchSessions();
+        }
+
+        function logout() {
+            localStorage.removeItem('access_token');
+            window.location.href = '/';
+        }
+
+        fetchSessions();
+        setInterval(fetchSessions, 5000);
+    </script>
+</body>
+</html>
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\templates\staff\platform_admin.html =====
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Platform Super Admin</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-light">
+    <nav class="navbar navbar-dark bg-primary mb-4 shadow">
+        <div class="container">
+            <span class="navbar-brand mb-0 h1">TableTap Super Admin</span>
+            <button class="btn btn-outline-light btn-sm" onclick="logout()">Logout</button>
+        </div>
+    </nav>
+
+    <div class="container">
+        <h3 class="mb-4">Registered Bars (Tenants)</h3>
+        <div class="card shadow-sm border-0">
+            <div class="card-body p-0">
+                <div class="table-responsive">
+                    <table class="table table-hover mb-0">
+                        <thead class="table-light">
+                            <tr>
+                                <th>ID</th>
+                                <th>Bar Name</th>
+                                <th>URL Slug</th>
+                                <th>Status</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody id="bars-table-body">
+                            <!-- Injected via JS -->
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const token = localStorage.getItem('access_token');
+        if(!token) window.location.href = '/';
+
+        async function fetchBars() {
+            const res = await fetch('/api/admin/bars', {
+                headers: {'Authorization': `Bearer ${token}`}
+            });
+            if(res.ok) {
+                const bars = await res.json();
+                renderBars(bars);
+            } else {
+                alert("Unauthorized. Super Admin only.");
+                window.location.href = '/';
+            }
+        }
+
+        function renderBars(bars) {
+            document.getElementById('bars-table-body').innerHTML = bars.map(b => `
+                <tr>
+                    <td>${b.id}</td>
+                    <td class="fw-bold">${b.name}</td>
+                    <td><code>${b.slug}</code></td>
+                    <td>
+                        <span class="badge bg-${b.is_active ? 'success' : 'danger'}">${b.is_active ? 'Active' : 'Suspended'}</span>
+                    </td>
+                    <td>
+                        <button class="btn btn-sm btn-${b.is_active ? 'danger' : 'success'}" onclick="toggleStatus(${b.id})">
+                            ${b.is_active ? 'Suspend' : 'Activate'}
+                        </button>
+                    </td>
+                </tr>
+            `).join('');
+        }
+
+        async function toggleStatus(tenantId) {
+            await fetch(`/api/admin/bars/${tenantId}/status`, {
+                method: 'PUT',
+                headers: {'Authorization': `Bearer ${token}`}
+            });
+            fetchBars();
+        }
+
+        function logout() {
+            localStorage.removeItem('access_token');
+            window.location.href = '/';
+        }
+
+        fetchBars();
+    </script>
+</body>
+</html>
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\templates\staff\waiter_dashboard.html =====
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Waiter Dashboard</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+</head>
+<body class="bg-dark text-light">
+    <div class="container py-4">
+        <div class="d-flex justify-content-between align-items-center mb-4 border-bottom border-secondary pb-3">
+            <h2 class="text-warning mb-0">Active Orders</h2>
+            <button class="btn btn-outline-light btn-sm" onclick="logout()">Logout</button>
+        </div>
+
+        <div id="orders-container" class="row g-3">
+            <!-- Orders injected here via JS -->
+        </div>
+    </div>
+
+    <script>
+        const token = localStorage.getItem('access_token');
+        if(!token) window.location.href = '/'; 
+
+        async function fetchOrders() {
+            const res = await fetch('/api/staff/orders', {
+                headers: {'Authorization': `Bearer ${token}`}
+            });
+            if(res.ok) {
+                const orders = await res.json();
+                renderOrders(orders);
+            } else if(res.status === 401) {
+                logout();
+            }
+        }
+
+        function renderOrders(orders) {
+            const container = document.getElementById('orders-container');
+            if(orders.length === 0) {
+                container.innerHTML = `<div class="col-12 text-center text-muted mt-5">No active orders right now.</div>`;
+                return;
+            }
+            container.innerHTML = orders.map(o => `
+                <div class="col-12 col-md-4">
+                    <div class="card bg-secondary text-light h-100 shadow border-0">
+                        <div class="card-header d-flex justify-content-between border-dark">
+                            <strong class="fs-5">Table ${o.table}</strong>
+                            <span class="badge bg-${o.status === 'pending' ? 'danger' : 'warning text-dark'} align-self-center">${o.status.toUpperCase()}</span>
+                        </div>
+                        <div class="card-body">
+                            <ul class="list-unstyled mb-4">
+                                ${o.items.map(i => `<li class="border-bottom border-dark py-1">${i.qty}x${i.name}</li>`).join('')}
+                            </ul>
+                            <div class="d-flex gap-2">
+                                ${o.status === 'pending' ? `<button class="btn btn-primary w-100 fw-bold" onclick="updateStatus(${o.id}, 'preparing')">Accept Order</button>` : ''}
+                                ${o.status === 'preparing' ? `<button class="btn btn-success w-100 fw-bold" onclick="updateStatus(${o.id}, 'served')">Mark Served</button>` : ''}
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        async function updateStatus(orderId, status) {
+            await fetch(`/api/staff/orders/${orderId}/status`, {
+                method: 'PUT',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Authorization': `Bearer ${token}`
+                },
+                body: JSON.stringify({status})
+            });
+            fetchOrders();
+        }
+
+        function logout() {
+            localStorage.removeItem('access_token');
+            window.location.href = '/';
+        }
+
+        fetchOrders();
+        setInterval(fetchOrders, 5000); // Auto-refresh every 5s
+    </script>
+</body>
+</html>
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\app\main.py =====
+from fastapi import FastAPI, Request
+from fastapi.templating import Jinja2Templates
+from app.database.connection import engine, Base
+from app.routers import auth, public_menu, staff, payments, cashier, owner, platform_admin
+
+# Creates the database tables automatically
+Base.metadata.create_all(bind=engine)
+
+app = FastAPI(title="TableTap SaaS")
+templates = Jinja2Templates(directory="app/templates")
+
+# Include all the API routes
+app.include_router(auth.router)
+app.include_router(public_menu.router)
+app.include_router(staff.router)
+app.include_router(payments.router)
+app.include_router(cashier.router)
+app.include_router(owner.router)
+app.include_router(platform_admin.router)
+
+@app.get("/")
+def login_page(request: Request):
+    return templates.TemplateResponse("public/login.html", {"request": request})
+
+@app.get("/health")
+def health_check():
+    return {"status": "ok"}
+
+===== C:\Users\motep\OneDrive\Desktop\ECE third yr notes\tabletap\seed.py =====
+import os
+from app.database.connection import SessionLocal, engine, Base
+from app.database.models import Tenant, User, Table, MenuCategory, MenuItem, RoleEnum
+from app.core.security import get_password_hash
+
+def seed_db():
+    print("Dropping old tables...")
+    Base.metadata.drop_all(bind=engine)
+    print("Creating new tables...")
+    Base.metadata.create_all(bind=engine)
+    db = SessionLocal()
+
+    print("Creating Bar (Tenant)...")
+    bar = Tenant(name="The Rusty Anchor", slug="rusty-anchor")
+    db.add(bar)
+    db.commit()
+    db.refresh(bar)
+
+    print("Creating Staff & Admin Accounts...")
+    super_admin = User(tenant_id=None, email="super@tabletap.com", hashed_password=get_password_hash("password123"), role=RoleEnum.SUPER_ADMIN)
+    admin = User(tenant_id=bar.id, email="admin@rusty.com", hashed_password=get_password_hash("password123"), role=RoleEnum.BAR_OWNER)
+    waiter = User(tenant_id=bar.id, email="waiter@rusty.com", hashed_password=get_password_hash("password123"), role=RoleEnum.WAITER)
+    db.add_all([super_admin, admin, waiter])
+    db.commit()
+
+    print("Creating Table 10...")
+    table1 = Table(tenant_id=bar.id, number="10", qr_token="table_10_secret_xyz")
+    db.add(table1)
+
+    print("Creating Menu Categories...")
+    drinks = MenuCategory(tenant_id=bar.id, name="Drinks")
+    food = MenuCategory(tenant_id=bar.id, name="Food")
+    db.add_all([drinks, food])
+    db.commit()
+
+    print("Creating Menu Items...")
+    beer = MenuItem(tenant_id=bar.id, category_id=drinks.id, name="Craft IPA", price=350.00, description="Hoppy and crisp local brew.")
+    cocktail = MenuItem(tenant_id=bar.id, category_id=drinks.id, name="Old Fashioned", price=450.00, description="Bourbon, bitters, orange peel.")
+    fries = MenuItem(tenant_id=bar.id, category_id=food.id, name="Loaded Truffle Fries", price=250.00, description="Parmesan and truffle oil.")
+    burger = MenuItem(tenant_id=bar.id, category_id=food.id, name="Smash Burger", price=400.00, description="Double patty with house sauce.")
+    db.add_all([beer, cocktail, fries, burger])
+    db.commit()
+
+    print("\n" + "="*50)
+    print("âœ… DATABASE SEEDED SUCCESSFULLY!")
+    print("="*50)
+    print("ðŸ‘‘ SUPER ADMIN LOGIN:")
+    print("   URL:      http://localhost:8000/")
+    print("   Email:    super@tabletap.com")
+    print("   Password: password123")
+    print("-" * 50)
+    print("ðŸ§‘â€ðŸ³ STAFF/OWNER LOGIN:")
+    print("   URL:      http://localhost:8000/")
+    print("   Owner:    admin@rusty.com")
+    print("   Waiter:   waiter@rusty.com")
+    print("   Password: password123")
+    print("-" * 50)
+    print("ðŸ“± CUSTOMER QR MENU:")
+    print("   URL:      http://localhost:8000/menu/rusty-anchor/table_10_secret_xyz")
+    print("="*50 + "\n")
+
+if __name__ == "__main__":
+    seed_db()
